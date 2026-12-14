@@ -1,0 +1,178 @@
+# Sector Alarm door sensors -> Home Assistant, LISTEN ONLY (ESPHome, Heltec WiFi LoRa 32 V3 / ESP32-S3 + SX1262)
+# Put your own sensor IDs in the substitutions below (see README: "Find your sensor IDs").
+# Remove doors you do not have, keeping the ids[] array, the doors[] arrays and the names list in step.
+substitutions:
+  name: sector-doors
+  friendly_name: Sector Doors
+  # your sensor IDs (24-bit, from the log line "<id> state ... -> -1")
+  door01_id: "0x000000"
+  door02_id: "0x000000"
+  door03_id: "0x000000"
+  door04_id: "0x000000"
+  door05_id: "0x000000"
+  door06_id: "0x000000"
+  door07_id: "0x000000"
+  door08_id: "0x000000"
+  door09_id: "0x000000"
+  door10_id: "0x000000"
+  door11_id: "0x000000"
+  door12_id: "0x000000"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          // v8: show each door's last known state straight after a restart
+          binary_sensor::BinarySensor *doors[12] = {id(door01), id(door02), id(door03), id(door04), id(door05), id(door06), id(door07), id(door08), id(door09), id(door10), id(door11), id(door12)};
+          for (int n = 0; n < 12; n++)
+            if (id(door_known) & (1u << n)) doors[n]->publish_initial_state((id(door_open) >> n) & 1);
+
+globals:
+  - {id: door_known, type: uint32_t, restore_value: true, initial_value: '0'}
+  - {id: door_open, type: uint32_t, restore_value: true, initial_value: '0'}
+  - {id: door_last_ms, type: 'uint32_t[12]', restore_value: false}
+
+preferences:
+  flash_write_interval: 5min
+
+esp32:
+  board: heltec_wifi_lora_32_V3
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO   # v8: raw packets are DEBUG now; set DEBUG here to see them again
+api:
+ota:
+  - platform: esphome
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+spi:
+  clk_pin: GPIO9
+  mosi_pin: GPIO10
+  miso_pin: GPIO11
+
+sx126x:
+  id: radio
+  hw_version: sx1262
+  cs_pin: GPIO8
+  rst_pin: GPIO12
+  busy_pin: GPIO13
+  dio1_pin: GPIO14
+  rf_switch: true
+  tcxo_voltage: 1_8V
+  tcxo_delay: 5ms
+  modulation: FSK
+  frequency: 868848000
+  bitrate: 5000
+  deviation: 25kHz
+  bandwidth: 117_3kHz
+  preamble_detect: 0   # v4: no preamble gate, look straight for the 16 '1' bits
+  sync_value: [0xFF, 0xFF]
+  payload_length: 20   # v7: long enough that the ID + state fit even when the sync matches early
+  crc_enable: false
+  whitening_enable: false
+  rx_start: true
+  on_packet:
+    then:
+      - lambda: |-
+          ESP_LOGD("sector", "packet %s rssi %.0f", format_hex(x).c_str(), rssi);
+          // the radio swallows the first 0 bit of 61 81 into its sync match, so put it back
+          int nbits = x.size() * 8 + 1;
+          auto bit = [&](int i) -> int { if (i == 0) return 0; i -= 1; return (x[i >> 3] >> (7 - (i & 7))) & 1; };
+          for (int inv = 0; inv < 2; inv++) {
+            for (int off = 0; off + 16 + 48 <= nbits; off++) {
+              uint32_t w = 0;
+              for (int k = 0; k < 16; k++) w = (w << 1) | (bit(off + k) ^ inv);
+              if ((w & 0xFFFF) != 0x6181) continue;
+              uint8_t b[6] = {0};
+              for (int k = 0; k < 48; k++) b[k >> 3] = (b[k >> 3] << 1) | (bit(off + 16 + k) ^ inv);
+              uint16_t st = (b[4] << 8) | b[5];
+              int open = -1;
+              if (st == 0x785c || st == 0xf823) open = 1;
+              else if (st == 0x787c || st == 0xf803) open = 0;
+              // match the 12 known sensors, allowing one flipped bit in the 24-bit ID (no checksum in these packets)
+              static const uint32_t ids[12] = {${door01_id}, ${door02_id}, ${door03_id}, ${door04_id}, ${door05_id}, ${door06_id}, ${door07_id}, ${door08_id}, ${door09_id}, ${door10_id}, ${door11_id}, ${door12_id}};
+              uint32_t got = ((uint32_t) b[0] << 16) | (b[1] << 8) | b[2];
+              int which = -1;
+              for (int n = 0; n < 12; n++) if (__builtin_popcount(got ^ ids[n]) <= 1) { which = n; break; }
+              ESP_LOGI("sector", "%06x state %04x %s -> %d", (unsigned) got, st, open == 1 ? "OPEN" : (open == 0 ? "closed" : "?"), which);
+              if (open < 0 || which < 0) return;
+              char sid[7];
+              snprintf(sid, sizeof(sid), "%06x", (unsigned) ids[which]);
+              id(last_heard).publish_state(std::string(sid) + (open ? " open" : " closed"));
+              id(last_rssi).publish_state(rssi);
+              binary_sensor::BinarySensor *doors[12] = {id(door01), id(door02), id(door03), id(door04), id(door05), id(door06), id(door07), id(door08), id(door09), id(door10), id(door11), id(door12)};
+              doors[which]->publish_state(open);
+              id(door_known) |= (1u << which);
+              id(door_last_ms)[which] = millis();
+              if (open) id(door_open) |= (1u << which); else id(door_open) &= ~(1u << which);
+              return;
+            }
+          }
+
+text_sensor:
+  - platform: template
+    id: last_heard
+    name: "Last sensor heard"
+  - platform: template
+    id: quiet_doors
+    name: "Quiet door sensors"
+    icon: mdi:battery-alert
+
+sensor:
+  - platform: template
+    id: last_rssi
+    name: "Last door signal"
+    unit_of_measurement: dBm
+    device_class: signal_strength
+    accuracy_decimals: 0
+  - platform: wifi_signal
+    name: "WiFi signal"
+    update_interval: 5min
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 5min
+
+button:
+  - platform: restart
+    name: "Restart"
+
+# v8: each sensor sends regular check-ins, so one that goes quiet for 6 h has a flat battery or is out of range
+interval:
+  - interval: 1min
+    then:
+      - lambda: |-
+          static const char *names[12] = {"Bedroom 1 left", "Bedroom 2 left", "Bedroom 3 right", "Top terrace", "Back terrace", "Garden", "Front", "Side", "Bedroom 4", "Bedroom 2 right", "Bedroom 3 left", "Bedroom 1 right"};
+          const uint32_t limit = 6UL * 3600UL * 1000UL;
+          uint32_t now = millis();
+          std::string quiet;
+          for (int n = 0; n < 12; n++) {
+            if (now - id(door_last_ms)[n] > limit && now > limit) {
+              if (!quiet.empty()) quiet += ", ";
+              quiet += names[n];
+            }
+          }
+          if (quiet.empty()) quiet = "none";
+          if (id(quiet_doors).state != quiet) id(quiet_doors).publish_state(quiet);
+          id(any_quiet).publish_state(quiet != "none");
+
+binary_sensor:
+  - {platform: template, id: any_quiet, name: "Door sensor gone quiet", device_class: problem}
+  - {platform: template, id: door01, name: "Bedroom 1 left door", device_class: door}
+  - {platform: template, id: door02, name: "Bedroom 2 left door", device_class: door}
+  - {platform: template, id: door03, name: "Bedroom 3 right door", device_class: door}
+  - {platform: template, id: door04, name: "Top terrace door", device_class: door}
+  - {platform: template, id: door05, name: "Back terrace door", device_class: door}
+  - {platform: template, id: door06, name: "Garden door", device_class: door}
+  - {platform: template, id: door07, name: "Front door", device_class: door}
+  - {platform: template, id: door08, name: "Side door", device_class: door}
+  - {platform: template, id: door09, name: "Bedroom 4 door", device_class: door}
+  - {platform: template, id: door10, name: "Bedroom 2 right door", device_class: door}
+  - {platform: template, id: door11, name: "Bedroom 3 left door", device_class: door}
+  - {platform: template, id: door12, name: "Bedroom 1 right door", device_class: door}
