@@ -4,7 +4,7 @@ Read the open/closed state of your **Sector Alarm** wireless door sensors in Hom
 
 Why: Sector's app tells you *that* something is open, but not *which* door. With this, every door shows by name next to your other sensors (Matter/Thread, Zigbee…), on dashboards and in automations.
 
-![Board in its box](img/box.png)
+![Board in its box](box.png)
 
 ## What you get
 
@@ -32,8 +32,8 @@ A CC1101 *433 MHz* module will **not** work: the sensors are on 868 MHz.
 - **No checksum**: the decoder only accepts known IDs (≤ 1 flipped bit) and known state codes
 - Double doors have one sensor per leaf
 
-![One burst](img/burst.png)
-![Start of a packet](img/bits.png)
+![One burst](burst.png)
+![Start of a packet](bits.png)
 
 Other Sector generations or countries may differ. Please open an issue with what you find.
 
@@ -61,7 +61,7 @@ rtl_sdr -f 868850000 -s 250000 -n 15000000 door.cu8   # 60 s raw capture, open/c
 rtl_433 -f 868.85M -s 1024k -Y minmax -A              # quick look (FSK needs -Y minmax)
 ```
 
-![Waterfall](img/waterfall.png)
+![Waterfall](waterfall.png)
 
 rtl_433 slipped bits on the long runs of ones; a small NumPy FSK demodulator was clean.
 
